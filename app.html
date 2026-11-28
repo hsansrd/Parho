@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Parho – Read Aloud</title>
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="Point your phone at a medicine label. Parho reads it aloud. Free, works offline, no sign-up.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#fff;--ink:#0a0a0a;--g:#00C853;--gd:#00692F;--r:#FF453A}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hidden}
+body{font:700 1.2rem/1.3 "Atkinson Hyperlegible",Inter,Roboto,system-ui,sans-serif}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:5px solid var(--ink);outline-offset:3px}
+#app{height:100dvh;display:grid;grid-template-rows:14% 56% 30%;padding:env(safe-area-inset-top) 10px env(safe-area-inset-bottom);gap:10px}
+#top{display:flex;gap:8px;align-items:center}
+.pill{flex:1;min-height:56px;height:78%;max-height:76px;border:4px solid var(--ink);border-radius:999px;background:var(--bg);color:var(--ink);font-weight:700;font-size:1.1rem;padding:0 .4rem}
+#lang{background:var(--g)}
+.pill[aria-pressed=true]{background:var(--ink);color:#fff}
+#stage{position:relative;border-radius:32px;overflow:hidden;background:#111;border:5px solid var(--ink)}
+#video{width:100%;height:100%;object-fit:cover;display:block}
+#reticle{position:absolute;inset:12% 7%;border:9px solid #fff;border-radius:36px;pointer-events:none;box-shadow:0 0 0 3px var(--ink),0 0 24px 4px rgba(0,0,0,.5)}
+#reticle.scanning{animation:pulse .9s ease-in-out infinite}
+#reticle.locked{border-color:var(--g);box-shadow:0 0 0 3px var(--ink),0 0 32px 8px rgba(0,200,83,.8)}
+@keyframes pulse{50%{transform:scale(.96);box-shadow:0 0 0 3px var(--ink),0 0 40px 12px rgba(255,255,255,.8)}}
+#cap{position:absolute;left:10px;right:10px;bottom:10px;background:var(--bg);color:var(--ink);border:4px solid var(--ink);border-radius:20px;padding:.4rem .8rem;text-align:center;font-size:1.15rem}
+#cap.err{background:var(--r)}
+#deck{display:flex;flex-direction:column;gap:8px;min-height:0}
+#wave{flex:0 0 26%;display:flex;align-items:center;justify-content:center;gap:5px}
+#wave i{display:block;width:8px;height:20%;border-radius:4px;background:#00A63E;opacity:.4}
+#wave.on i{opacity:1;height:100%;animation:wv .7s ease-in-out infinite;animation-delay:calc(var(--i)*-.09s)}
+@keyframes wv{0%,100%{transform:scaleY(.15)}50%{transform:scaleY(1)}}
+#go{flex:1;border:5px solid var(--ink);border-radius:32px;background:var(--g);color:var(--ink);font-size:clamp(1.25rem,5.5vw,1.9rem);font-weight:700;line-height:1.1;padding:.4rem 1rem}
+#go.busy{background:var(--bg)}
+#card{position:fixed;left:0;right:0;bottom:0;height:76dvh;background:var(--bg);border-top:8px solid var(--g);border-radius:36px 36px 0 0;box-shadow:0 -12px 30px rgba(0,0,0,.22);padding:20px 18px calc(18px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px;transform:translateY(105%);transition:transform .35s cubic-bezier(.2,.8,.2,1);overflow:auto}
+#card.open{transform:none}
+#warn{background:var(--r);color:var(--ink);border:4px solid var(--ink);border-radius:20px;padding:.6rem 1rem;font-size:1.25rem}
+.lbl{margin:0;color:var(--gd);font-size:1.2rem}
+.val{margin:0;color:var(--ink);font-size:clamp(2rem,9vw,2.9rem);line-height:1.1;overflow-wrap:anywhere}
+.val.sm{font-size:clamp(1.6rem,7vw,2.2rem)}
+#full{background:#f1f5f2;border:3px solid var(--ink);border-radius:20px;padding:1rem;font-size:1.3rem;font-weight:400;white-space:pre-wrap;max-height:30dvh;overflow:auto}
+.btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:auto}
+.btns button{min-height:64px;border:4px solid var(--ink);border-radius:22px;background:var(--bg);color:var(--ink);font-size:1.3rem;font-weight:700}
+.btns .main{grid-column:1/-1;background:var(--g);min-height:78px;font-size:1.6rem}
+[hidden]{display:none!important}
+@media(prefers-reduced-motion:reduce){#reticle.scanning{animation:none}#card{transition:none}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <button class="pill" id="light" aria-pressed="false" aria-label="Flashlight">Light off</button>
+    <button class="pill" id="lang" aria-label="Change language">EN</button>
+    <button class="pill" id="speed" aria-label="Change speaking speed">Normal</button>
+  </div>
+
+  <div id="stage">
+    <video id="video" playsinline muted autoplay></video>
+    <div id="reticle"></div>
+    <div id="cap" role="status" aria-live="polite">Point at the label</div>
+  </div>
+
+  <div id="deck">
+    <div id="wave" aria-hidden="true"></div>
+    <button id="go" aria-label="Tap anywhere to scan or pause">TAP ANYWHERE TO SCAN</button>
+  </div>
+</div>
+
+<section id="card" aria-live="polite" aria-label="Result">
+  <div id="warn" hidden></div>
+  <p class="lbl">Medicine name</p>
+  <p class="val" id="name"></p>
+  <p class="lbl">Dosage</p>
+  <p class="val sm" id="dose"></p>
+  <div id="full" hidden></div>
+  <div class="btns">
+    <button class="main" id="replay">Replay</button>
+    <button id="fulltxt">Show all text</button>
+    <button id="again">New scan</button>
+  </div>
+</section>
+<input id="file" type="file" accept="image/*" capture="environment" hidden>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const store={get(k,d){try{return localStorage.getItem(k)??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+const LANGS=[
+ {c:'EN',n:'English',ocr:'eng',v:'en-US'},{c:'UR',n:'Urdu',ocr:'urd',v:'ur-PK'},
+ {c:'HI',n:'Hindi',ocr:'hin',v:'hi-IN'},{c:'PA',n:'Punjabi',ocr:'pan',v:'pa-IN'},
+ {c:'BN',n:'Bengali',ocr:'ben',v:'bn-BD'},{c:'AR',n:'Arabic',ocr:'ara',v:'ar-SA'}];
+const SPEEDS=[['Slow',.7],['Normal',.9],['Fast',1.2]];
+let li=+store.get('li',0)||0, si=+store.get('si',1); if(!LANGS[li])li=0; if(!SPEEDS[si])si=1;
+let stream,track,torch=false,busy=false,speaking=false,session=0,last=null,voices=[];
+
+// waveform bars
+$('wave').innerHTML=Array.from({length:21},(_,i)=>`<i style="--i:${i}"></i>`).join('');
+const syncUI=()=>{$('lang').textContent=LANGS[li].c;$('speed').textContent=SPEEDS[si][0]};
+syncUI();
+
+// ---------- speech ----------
+const loadV=()=>{voices=speechSynthesis.getVoices()}; if('speechSynthesis' in window){loadV();speechSynthesis.onvoiceschanged=loadV}
+const pick=l=>voices.find(v=>v.lang.replace('_','-')===l)||voices.find(v=>v.lang.toLowerCase().startsWith(l.slice(0,2)));
+function setSpeaking(on){speaking=on;$('wave').classList.toggle('on',on);setGo()}
+function speak(parts){
+  if(!('speechSynthesis' in window))return;
+  speechSynthesis.cancel(); const id=++session; setSpeaking(true);
+  parts.forEach((p,i)=>{
+    const u=new SpeechSynthesisUtterance(p.t); u.lang=p.lang; u.rate=p.rate; const v=pick(p.lang); if(v)u.voice=v;
+    u.onend=u.onerror=()=>{if(id===session&&i===parts.length-1)setSpeaking(false)};
+    speechSynthesis.speak(u);
+  });
+}
+function stopSpeech(){session++;try{speechSynthesis.cancel()}catch(e){}setSpeaking(false)}
+function cue(t){ if('speechSynthesis' in window){stopSpeech();const u=new SpeechSynthesisUtterance(t);u.lang='en-US';u.rate=1;speechSynthesis.speak(u)} }
+function cap(t,err){$('cap').textContent=t;$('cap').classList.toggle('err',!!err)}
+function setGo(){
+  const b=$('go'); b.classList.toggle('busy',busy||speaking);
+  b.textContent=busy?'SCANNING… HOLD STEADY':speaking?'TAP TO PAUSE':'TAP ANYWHERE TO SCAN';
+}
+
+// ---------- camera ----------
+async function startCam(){
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});
+    $('video').srcObject=stream; track=stream.getVideoTracks()[0];
+  }catch(e){stream=null;cap('Camera is off. Tap to choose a photo.',true)}
+}
+$('light').onclick=async e=>{
+  e.stopPropagation();
+  try{
+    if(!track||!(track.getCapabilities&&track.getCapabilities().torch))throw 0;
+    torch=!torch; await track.applyConstraints({advanced:[{torch}]});
+    $('light').setAttribute('aria-pressed',torch); $('light').textContent=torch?'Light on':'Light off';
+  }catch(_){cap('Flashlight is not available on this phone.',true);cue('Flashlight is not available on this phone.')}
+};
+$('lang').onclick=e=>{e.stopPropagation();li=(li+1)%LANGS.length;store.set('li',li);syncUI();cue(LANGS[li].n)};
+$('speed').onclick=e=>{e.stopPropagation();si=(si+1)%SPEEDS.length;store.set('si',si);syncUI();cue(SPEEDS[si][0]+' speed')};
+
+// ---------- OCR ----------
+const workers={};
+async function worker(code){return workers[code]||(workers[code]=await Tesseract.createWorker(code,1))}
+async function frame(src){
+  const w=src.videoWidth||src.width,h=src.videoHeight||src.height,s=Math.min(1,1800/Math.max(w,h));
+  const c=document.createElement('canvas');c.width=Math.round(w*s);c.height=Math.round(h*s);
+  const x=c.getContext('2d');x.filter='grayscale(1) contrast(1.4)';x.drawImage(src,0,0,c.width,c.height);return c;
+}
+const MONTHS=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+function expiry(t){
+  const m=/(?:exp(?:iry|ires?|\.)?|use\s*by|best\s*before)\s*(?:date)?\s*[:.\-]?\s*(?:(\d{1,2})\s*[\/\-. ]\s*(\d{2,4})|([a-z]{3})[a-z]*\.?\s*[\-\/ ]?\s*(\d{2,4}))/i.exec(t);
+  if(!m)return null;
+  let mo=m[1]?+m[1]:MONTHS.indexOf(m[3].toLowerCase())+1, yr=+(m[2]||m[4]); if(yr<100)yr+=2000;
+  if(mo<1||mo>12||yr<2000)return null;
+  const n=new Date(), expired=yr<n.getFullYear()||(yr===n.getFullYear()&&mo<n.getMonth()+1);
+  return{mo,yr,expired};
+}
+function analyze(d){
+  const text=(d.text||'').trim();
+  const lines=(d.lines||[]).map(l=>({t:l.text.trim(),h:l.bbox.y1-l.bbox.y0})).filter(l=>l.t);
+  const skip=/exp|mfg|mfd|batch|lot|b\.?\s?no|price|mrp|store|keep|date/i;
+  const ok=lines.filter(l=>{const L=(l.t.match(/\p{L}/gu)||[]).length;return L>=3&&L/l.t.length>=.5&&!skip.test(l.t)});
+  const best=ok.sort((a,b)=>b.h-a.h)[0];
+  const name=(best?best.t:text.split('\n')[0]||'').replace(/[^\p{L}\p{N}\s\-\/%.]/gu,'').trim();
+  const doses=[...new Set((text.match(/\b\d+(?:[.,]\d+)?\s?(?:mg|mcg|µg|g|ml|iu|%)(?:\s?\/\s?\d*\s?(?:ml|tab\w*))?/gi)||[]).map(s=>s.replace(/\s+/g,' ')))].slice(0,3);
+  return{text,name:name||'Not found',dose:doses.length?doses.join(', '):'Not found',exp:expiry(text)};
+}
+
+// ---------- scan ----------
+async function scan(){
+  if(busy)return; busy=true; setGo(); closeCard();
+  $('reticle').classList.remove('locked'); $('reticle').classList.add('scanning');
+  cap('Reading… hold steady'); cue('Scanning. Hold steady.');
+  try{
+    let src; if(stream&&$('video').videoWidth)src=$('video'); else src=await pickFile();
+    if(!src){busy=false;$('reticle').classList.remove('scanning');setGo();cap('Point at the label');return}
+    const img=await frame(src), w=await worker(LANGS[li].ocr), r=await w.recognize(img,{},{text:true,blocks:true});
+    last=analyze({text:r.data.text,lines:r.data.lines||(r.data.blocks||[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines))});
+  }catch(err){
+    busy=false;$('reticle').classList.remove('scanning');setGo();
+    const m=navigator.onLine?'Something went wrong. Try again.':'You are offline. Connect once to download this language.';
+    cap(m,true);cue(m);return;
+  }
+  busy=false; $('reticle').classList.remove('scanning'); setGo();
+  if(!last.text||last.text.length<3){cap('No text found. Add light, hold steady.',true);cue('No text found. Add light, hold the phone steady, and try again.');return}
+  $('reticle').classList.add('locked'); cap('Text found'); showCard(); say();
+}
+function pickFile(){return new Promise(res=>{const f=$('file');f.onchange=async()=>{const file=f.files[0];f.value='';res(file?await createImageBitmap(file):null)};f.click()})}
+
+function showCard(){
+  $('name').textContent=last.name; $('dose').textContent=last.dose; $('full').textContent=last.text;
+  const wn=$('warn'); const e=last.exp;
+  if(e&&e.expired){wn.hidden=false;wn.textContent=`Warning: this looks expired (${String(e.mo).padStart(2,'0')}/${e.yr}). Ask a pharmacist.`}
+  else if(e){wn.hidden=false;wn.style.background='var(--g)';wn.textContent=`Expires ${String(e.mo).padStart(2,'0')}/${e.yr}`}
+  else wn.hidden=true;
+  if(e&&e.expired)wn.style.background='var(--r)';
+  $('card').classList.add('open');
+}
+function closeCard(){$('card').classList.remove('open');$('full').hidden=true;$('fulltxt').textContent='Show all text'}
+function say(){
+  if(!last)return; const r=SPEEDS[si][1], L=LANGS[li];
+  let a=`Medicine name: ${last.name}. Dosage: ${last.dose}.`;
+  if(last.exp&&last.exp.expired)a=`Warning. This looks expired. ${a} Ask a pharmacist.`;
+  speak([{t:a,lang:'en-US',rate:r},{t:'Full label.',lang:'en-US',rate:r},{t:last.text,lang:L.v,rate:r}]);
+}
+
+// ---------- interactions ----------
+function tap(){ if(speaking){stopSpeech();cap('Paused');return} scan() }
+$('stage').onclick=tap; $('go').onclick=tap;
+$('replay').onclick=say; $('again').onclick=()=>{stopSpeech();scan()};
+$('fulltxt').onclick=()=>{const h=$('full').hidden;$('full').hidden=!h;$('fulltxt').textContent=h?'Hide all text':'Show all text'};
+
+startCam();
+if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
+</script>
+</body>
+</html>
