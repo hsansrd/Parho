@@ -1,5 +1,5 @@
 // Caches the app and every OCR file it downloads, so it works offline afterwards.
-const CACHE='parho-v6';
+const CACHE='parho-v7';
 const SHELL=['./','./index.html','./app.html','./manifest.webmanifest','./icon.svg','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>Promise.all(SHELL.map(u=>c.add(u).catch(()=>{})))));self.skipWaiting()});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(n=>n!==CACHE).map(n=>caches.delete(n)))));self.clients.claim()});

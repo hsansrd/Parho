@@ -20,7 +20,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 :focus-visible{outline:5px solid var(--ink);outline-offset:3px}
 #app{height:100dvh;display:grid;grid-template-rows:14% 56% 30%;padding:env(safe-area-inset-top) 10px env(safe-area-inset-bottom);gap:10px}
 #top{display:flex;gap:8px;align-items:center}
-.pill{flex:1;min-height:56px;height:78%;max-height:76px;border:4px solid var(--ink);border-radius:999px;background:var(--bg);color:var(--ink);font-weight:700;font-size:1.1rem;padding:0 .4rem}
+.pill{flex:1;min-height:56px;height:78%;max-height:76px;border:4px solid var(--ink);border-radius:999px;background:var(--bg);color:var(--ink);font-weight:700;font-size:1rem;padding:0 .2rem}
 #lang{background:var(--g)}
 .pill[aria-pressed=true]{background:var(--ink);color:#fff}
 #stage{position:relative;border-radius:32px;overflow:hidden;background:#111;border:5px solid var(--ink)}
@@ -57,6 +57,7 @@ button{font:inherit;color:inherit;cursor:pointer}
   <div id="top">
     <button class="pill" id="light" aria-pressed="false" aria-label="Flashlight">Light off</button>
     <button class="pill" id="lang" aria-label="Change language">EN</button>
+    <button class="pill" id="voice" aria-label="Change voice">Voice</button>
     <button class="pill" id="speed" aria-label="Change speaking speed">Normal</button>
   </div>
 
@@ -92,44 +93,66 @@ button{font:inherit;color:inherit;cursor:pointer}
 const $=id=>document.getElementById(id);
 const store={get(k,d){try{return localStorage.getItem(k)??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 const LANGS=[
- {c:'EN',n:'English',ocr:'eng',v:'en-US'},{c:'UR',n:'Urdu',ocr:'urd',v:'ur-PK'},
- {c:'HI',n:'Hindi',ocr:'hin',v:'hi-IN'},{c:'PA',n:'Punjabi',ocr:'pan',v:'pa-IN'},
- {c:'BN',n:'Bengali',ocr:'ben',v:'bn-BD'},{c:'AR',n:'Arabic',ocr:'ara',v:'ar-SA'}];
-const SPEEDS=[['Slow',.7],['Normal',.9],['Fast',1.2]];
+ {c:'EN',n:'English',ocr:'eng',v:'en-US',s:'This is how I sound.'},{c:'UR',n:'Urdu',ocr:'urd',v:'ur-PK',s:'یہ میری آواز ہے۔'},
+ {c:'HI',n:'Hindi',ocr:'hin',v:'hi-IN',s:'यह मेरी आवाज़ है।'},{c:'PA',n:'Punjabi',ocr:'pan',v:'pa-IN',s:'ਇਹ ਮੇਰੀ ਆਵਾਜ਼ ਹੈ।'},
+ {c:'BN',n:'Bengali',ocr:'ben',v:'bn-BD',s:'এটা আমার কণ্ঠ।'},{c:'AR',n:'Arabic',ocr:'ara',v:'ar-SA',s:'هذا هو صوتي.'}];
+const SPEEDS=[['Slow',.75],['Normal',.9],['Fast',1.15]];
 let li=+store.get('li',0)||0, si=+store.get('si',1); if(!LANGS[li])li=0; if(!SPEEDS[si])si=1;
+let vi={};try{vi=JSON.parse(store.get('vi','{}'))||{}}catch(e){}
 let stream,track,torch=false,busy=false,speaking=false,session=0,last=null,voices=[];
 
-// waveform bars
 $('wave').innerHTML=Array.from({length:21},(_,i)=>`<i style="--i:${i}"></i>`).join('');
-const syncUI=()=>{$('lang').textContent=LANGS[li].c;$('speed').textContent=SPEEDS[si][0]};
+
+// ---------- voices ----------
+const loadV=()=>{voices=speechSynthesis.getVoices();syncUI()};
+if('speechSynthesis' in window){loadV();speechSynthesis.onvoiceschanged=loadV}
+const rank=(v,l)=>{const n=v.name;let r=0;
+  if(/premium|enhanced|natural|neural/i.test(n))r+=4; if(/siri/i.test(n))r+=3; if(/google/i.test(n))r+=3;
+  if(v.lang.replace('_','-').toLowerCase()===l.toLowerCase())r+=2;
+  if(!v.localService)r+=navigator.onLine?1:-6; return r};
+const voicesFor=l=>voices.filter(v=>v.lang.replace('_','-').toLowerCase().startsWith(l.slice(0,2).toLowerCase())).sort((a,b)=>rank(b,l)-rank(a,l));
+function voiceFor(l){const list=voicesFor(l);return list.length?list[(+vi[l]||0)%list.length]:null}
+function syncUI(){
+  $('lang').textContent=LANGS[li].c; $('speed').textContent=SPEEDS[si][0];
+  const list=voicesFor(LANGS[li].v); $('voice').textContent=list.length?'Voice '+(((+vi[LANGS[li].v]||0)%list.length)+1):'Voice –';
+}
 syncUI();
 
 // ---------- speech ----------
-const loadV=()=>{voices=speechSynthesis.getVoices()}; if('speechSynthesis' in window){loadV();speechSynthesis.onvoiceschanged=loadV}
-const pick=l=>voices.find(v=>v.lang.replace('_','-')===l)||voices.find(v=>v.lang.toLowerCase().startsWith(l.slice(0,2)));
+function chunk(t,max=170){
+  const parts=t.split(/(?<=[.!?؟۔])\s+|\n+/).map(s=>s.trim()).filter(Boolean), out=[];let cur='';
+  for(const p of parts){ if((cur+' '+p).length>max&&cur){out.push(cur);cur=p}else cur=cur?cur+' '+p:p } if(cur)out.push(cur); return out;
+}
+function spoken(t,lang){
+  if(!lang.startsWith('en'))return t;
+  return t.replace(/\b(\d+(?:[.,]\d+)?)\s?mg\b/gi,'$1 milligrams').replace(/\b(\d+(?:[.,]\d+)?)\s?mcg\b/gi,'$1 micrograms')
+          .replace(/\b(\d+(?:[.,]\d+)?)\s?ml\b/gi,'$1 milliliters').replace(/\bEXP\b\.?/g,'expiry').replace(/\bMFG\b\.?/gi,'made').replace(/\btab(s)?\b\.?/gi,'tablet$1');
+}
 function setSpeaking(on){speaking=on;$('wave').classList.toggle('on',on);setGo()}
 function speak(parts){
   if(!('speechSynthesis' in window))return;
-  speechSynthesis.cancel(); const id=++session; setSpeaking(true);
-  parts.forEach((p,i)=>{
-    const u=new SpeechSynthesisUtterance(p.t); u.lang=p.lang; u.rate=p.rate; const v=pick(p.lang); if(v)u.voice=v;
-    u.onend=u.onerror=()=>{if(id===session&&i===parts.length-1)setSpeaking(false)};
+  speechSynthesis.cancel(); const id=++session, queue=[];
+  parts.forEach(p=>chunk(spoken(p.t,p.lang)).forEach(c=>queue.push({...p,t:c})));
+  if(!queue.length)return; setSpeaking(true);
+  queue.forEach((p,i)=>{
+    const u=new SpeechSynthesisUtterance(p.t); u.lang=p.lang; u.rate=p.rate; u.pitch=1;
+    const v=voiceFor(p.lang); if(v){u.voice=v;u.lang=v.lang}
+    u.onend=u.onerror=()=>{if(id===session&&i===queue.length-1)setSpeaking(false)};
     speechSynthesis.speak(u);
   });
 }
 function stopSpeech(){session++;try{speechSynthesis.cancel()}catch(e){}setSpeaking(false)}
-function cue(t){ if('speechSynthesis' in window){stopSpeech();const u=new SpeechSynthesisUtterance(t);u.lang='en-US';u.rate=1;speechSynthesis.speak(u)} }
+function cue(t){ if('speechSynthesis' in window){stopSpeech();const u=new SpeechSynthesisUtterance(t),v=voiceFor('en-US');if(v)u.voice=v;u.lang='en-US';u.rate=1;speechSynthesis.speak(u)} }
 function cap(t,err){$('cap').textContent=t;$('cap').classList.toggle('err',!!err)}
-function setGo(){
-  const b=$('go'); b.classList.toggle('busy',busy||speaking);
-  b.textContent=busy?'SCANNING… HOLD STEADY':speaking?'TAP TO PAUSE':'TAP ANYWHERE TO SCAN';
-}
+function setGo(){const b=$('go');b.classList.toggle('busy',busy||speaking);b.textContent=busy?'SCANNING… HOLD STEADY':speaking?'TAP TO PAUSE':'TAP ANYWHERE TO SCAN'}
+function noVoice(){const m='No voice for this language on this phone. Install its text-to-speech voice in your phone settings.';cap(m,true);cue(m)}
 
 // ---------- camera ----------
 async function startCam(){
   try{
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:2560},height:{ideal:1440}},audio:false});
     $('video').srcObject=stream; track=stream.getVideoTracks()[0];
+    try{await track.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
   }catch(e){stream=null;cap('Camera is off. Tap to choose a photo.',true)}
 }
 $('light').onclick=async e=>{
@@ -142,14 +165,57 @@ $('light').onclick=async e=>{
 };
 $('lang').onclick=e=>{e.stopPropagation();li=(li+1)%LANGS.length;store.set('li',li);syncUI();cue(LANGS[li].n)};
 $('speed').onclick=e=>{e.stopPropagation();si=(si+1)%SPEEDS.length;store.set('si',si);syncUI();cue(SPEEDS[si][0]+' speed')};
+$('voice').onclick=e=>{
+  e.stopPropagation(); const L=LANGS[li],list=voicesFor(L.v); if(!list.length){noVoice();return}
+  vi[L.v]=((+vi[L.v]||0)+1)%list.length; store.set('vi',JSON.stringify(vi)); syncUI();
+  speak([{t:L.s,lang:L.v,rate:SPEEDS[si][1]}]);
+};
+
+// ---------- image preparation ----------
+function otsu(c){
+  const x=c.getContext('2d'),d=x.getImageData(0,0,c.width,c.height),p=d.data,h=new Uint32Array(256),tot=c.width*c.height;
+  for(let i=0;i<p.length;i+=4)h[p[i]]++;
+  let sum=0;for(let i=0;i<256;i++)sum+=i*h[i];
+  let sb=0,wb=0,max=0,th=127;
+  for(let i=0;i<256;i++){wb+=h[i];if(!wb)continue;const wf=tot-wb;if(!wf)break;sb+=i*h[i];const mb=sb/wb,mf=(sum-sb)/wf,v=wb*wf*(mb-mf)**2;if(v>max){max=v;th=i}}
+  for(let i=0;i<p.length;i+=4){const v=p[i]>th?255:0;p[i]=p[i+1]=p[i+2]=v}
+  x.putImageData(d,0,0);return c;
+}
+function prep(src,bin){
+  const w=src.videoWidth||src.width,h=src.videoHeight||src.height,s=Math.max(.5,Math.min(2,2000/Math.max(w,h)));
+  const c=document.createElement('canvas');c.width=Math.round(w*s);c.height=Math.round(h*s);
+  const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(src,0,0,c.width,c.height);
+  const d=x.getImageData(0,0,c.width,c.height),p=d.data,hist=new Uint32Array(256),n=c.width*c.height;
+  for(let i=0;i<p.length;i+=4){const g=(p[i]*.299+p[i+1]*.587+p[i+2]*.114)|0;p[i]=p[i+1]=p[i+2]=g;hist[g]++}
+  let a=0,lo=0,hi=255;
+  for(let i=0;i<256;i++){a+=hist[i];if(a>n*.02){lo=i;break}} a=0;
+  for(let i=255;i>=0;i--){a+=hist[i];if(a>n*.02){hi=i;break}}
+  const k=255/Math.max(1,hi-lo);
+  for(let i=0;i<p.length;i+=4){const v=Math.max(0,Math.min(255,(p[i]-lo)*k));p[i]=p[i+1]=p[i+2]=v}
+  x.putImageData(d,0,0); return bin?otsu(c):c;
+}
+async function getSource(){
+  if(stream&&track&&window.ImageCapture){try{return await createImageBitmap(await new ImageCapture(track).takePhoto())}catch(e){}}
+  return stream&&$('video').videoWidth?$('video'):null;
+}
 
 // ---------- OCR ----------
 const workers={};
+const ocrCode=l=>l.ocr==='eng'?'eng':l.ocr+'+eng';
 async function worker(code){return workers[code]||(workers[code]=await Tesseract.createWorker(code,1))}
-async function frame(src){
-  const w=src.videoWidth||src.width,h=src.videoHeight||src.height,s=Math.min(1,1800/Math.max(w,h));
-  const c=document.createElement('canvas');c.width=Math.round(w*s);c.height=Math.round(h*s);
-  const x=c.getContext('2d');x.filter='grayscale(1) contrast(1.4)';x.drawImage(src,0,0,c.width,c.height);return c;
+async function recognize(src){
+  const w=await worker(ocrCode(LANGS[li])); let best=null;
+  for(const [bin,psm] of [[false,'11'],[true,'6']]){
+    await w.setParameters({tessedit_pageseg_mode:psm,preserve_interword_spaces:'1'});
+    const r=await w.recognize(prep(src,bin),{},{text:true,blocks:true}), d=r.data;
+    if((d.text||'').trim().length>=5&&(!best||d.confidence>best.confidence))best=d;
+    if(best&&best.confidence>=75)break;
+  }
+  return best||{text:'',confidence:0};
+}
+function clean(t){
+  return t.split('\n').map(l=>l.replace(/[|_~^<>{}\\=]+/g,' ').replace(/\s+/g,' ').trim())
+    .filter(l=>{const L=(l.match(/\p{L}|\d/gu)||[]).length;return l.length>=2&&L/l.length>=.5}).join('\n');
 }
 const MONTHS=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
 function expiry(t){
@@ -161,14 +227,14 @@ function expiry(t){
   return{mo,yr,expired};
 }
 function analyze(d){
-  const text=(d.text||'').trim();
-  const lines=(d.lines||[]).map(l=>({t:l.text.trim(),h:l.bbox.y1-l.bbox.y0})).filter(l=>l.t);
+  const text=clean((d.text||'').trim());
+  const rows=(d.lines||(d.blocks||[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines))||[]).map(l=>({t:l.text.trim(),h:l.bbox.y1-l.bbox.y0})).filter(l=>l.t);
   const skip=/exp|mfg|mfd|batch|lot|b\.?\s?no|price|mrp|store|keep|date/i;
-  const ok=lines.filter(l=>{const L=(l.t.match(/\p{L}/gu)||[]).length;return L>=3&&L/l.t.length>=.5&&!skip.test(l.t)});
+  const ok=rows.filter(l=>{const L=(l.t.match(/\p{L}/gu)||[]).length;return L>=3&&L/l.t.length>=.5&&!skip.test(l.t)});
   const best=ok.sort((a,b)=>b.h-a.h)[0];
   const name=(best?best.t:text.split('\n')[0]||'').replace(/[^\p{L}\p{N}\s\-\/%.]/gu,'').trim();
   const doses=[...new Set((text.match(/\b\d+(?:[.,]\d+)?\s?(?:mg|mcg|µg|g|ml|iu|%)(?:\s?\/\s?\d*\s?(?:ml|tab\w*))?/gi)||[]).map(s=>s.replace(/\s+/g,' ')))].slice(0,3);
-  return{text,name:name||'Not found',dose:doses.length?doses.join(', '):'Not found',exp:expiry(text)};
+  return{text,name:name||'Not found',dose:doses.length?doses.join(', '):'Not found',exp:expiry(text),low:(d.confidence||0)<50};
 }
 
 // ---------- scan ----------
@@ -177,28 +243,26 @@ async function scan(){
   $('reticle').classList.remove('locked'); $('reticle').classList.add('scanning');
   cap('Reading… hold steady'); cue('Scanning. Hold steady.');
   try{
-    let src; if(stream&&$('video').videoWidth)src=$('video'); else src=await pickFile();
+    let src=await getSource(); if(!src)src=await pickFile();
     if(!src){busy=false;$('reticle').classList.remove('scanning');setGo();cap('Point at the label');return}
-    const img=await frame(src), w=await worker(LANGS[li].ocr), r=await w.recognize(img,{},{text:true,blocks:true});
-    last=analyze({text:r.data.text,lines:r.data.lines||(r.data.blocks||[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines))});
+    last=analyze(await recognize(src));
   }catch(err){
     busy=false;$('reticle').classList.remove('scanning');setGo();
     const m=navigator.onLine?'Something went wrong. Try again.':'You are offline. Connect once to download this language.';
     cap(m,true);cue(m);return;
   }
   busy=false; $('reticle').classList.remove('scanning'); setGo();
-  if(!last.text||last.text.length<3){cap('No text found. Add light, hold steady.',true);cue('No text found. Add light, hold the phone steady, and try again.');return}
-  $('reticle').classList.add('locked'); cap('Text found'); showCard(); say();
+  if(!last.text||last.text.length<3){cap('No text found. Add light, hold steady.',true);cue('No text found. Add light, hold the phone steady, about twenty centimeters away, and try again.');return}
+  $('reticle').classList.add('locked'); cap(last.low?'Hard to read':'Text found',last.low); showCard(); say();
 }
 function pickFile(){return new Promise(res=>{const f=$('file');f.onchange=async()=>{const file=f.files[0];f.value='';res(file?await createImageBitmap(file):null)};f.click()})}
-
 function showCard(){
   $('name').textContent=last.name; $('dose').textContent=last.dose; $('full').textContent=last.text;
-  const wn=$('warn'); const e=last.exp;
-  if(e&&e.expired){wn.hidden=false;wn.textContent=`Warning: this looks expired (${String(e.mo).padStart(2,'0')}/${e.yr}). Ask a pharmacist.`}
-  else if(e){wn.hidden=false;wn.style.background='var(--g)';wn.textContent=`Expires ${String(e.mo).padStart(2,'0')}/${e.yr}`}
+  const wn=$('warn'),e=last.exp; wn.hidden=false;
+  if(e&&e.expired){wn.style.background='var(--r)';wn.textContent=`Warning: this looks expired (${String(e.mo).padStart(2,'0')}/${e.yr}). Ask a pharmacist.`}
+  else if(last.low){wn.style.background='var(--r)';wn.textContent='Hard to read. Scan again with more light, or ask a pharmacist.'}
+  else if(e){wn.style.background='var(--g)';wn.textContent=`Expires ${String(e.mo).padStart(2,'0')}/${e.yr}`}
   else wn.hidden=true;
-  if(e&&e.expired)wn.style.background='var(--r)';
   $('card').classList.add('open');
 }
 function closeCard(){$('card').classList.remove('open');$('full').hidden=true;$('fulltxt').textContent='Show all text'}
@@ -206,7 +270,12 @@ function say(){
   if(!last)return; const r=SPEEDS[si][1], L=LANGS[li];
   let a=`Medicine name: ${last.name}. Dosage: ${last.dose}.`;
   if(last.exp&&last.exp.expired)a=`Warning. This looks expired. ${a} Ask a pharmacist.`;
-  speak([{t:a,lang:'en-US',rate:r},{t:'Full label.',lang:'en-US',rate:r},{t:last.text,lang:L.v,rate:r}]);
+  if(last.low)a=`This was hard to read. Scan again with more light. ${a}`;
+  const parts=[{t:a,lang:'en-US',rate:r},{t:'Full label.',lang:'en-US',rate:r}];
+  if(L.v.startsWith('en'))parts[1]={t:'Full label.',lang:'en-US',rate:r};
+  parts.push({t:last.text,lang:L.v,rate:r});
+  speak(parts);
+  if(!L.v.startsWith('en')&&!voiceFor(L.v))cap('No '+L.n+' voice on this phone. Text is shown on screen.',true);
 }
 
 // ---------- interactions ----------
@@ -218,5 +287,6 @@ $('fulltxt').onclick=()=>{const h=$('full').hidden;$('full').hidden=!h;$('fulltx
 startCam();
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 </script>
+
 </body>
 </html>
