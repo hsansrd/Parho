@@ -108,22 +108,24 @@ $('wave').innerHTML=Array.from({length:21},(_,i)=>`<i style="--i:${i}"></i>`).jo
 
 // ---------- voices ----------
 const loadV=()=>{voices=speechSynthesis.getVoices();syncUI()};
-if('speechSynthesis' in window){loadV();speechSynthesis.onvoiceschanged=loadV}
+const NOVELTY=/^(Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox|Fred|Junior|Ralph|Kathy)\b/i;
 const rank=(v,l)=>{const n=v.name;let r=0;
+  if(/^(Samantha|Ava|Allison|Susan|Zoe|Tom|Daniel|Karen|Moira|Tessa|Serena|Aaron|Nicky)\b/i.test(n))r+=2;
   if(/premium|enhanced|natural|neural/i.test(n))r+=4; if(/siri/i.test(n))r+=3; if(/google/i.test(n))r+=3;
   if(v.lang.replace('_','-').toLowerCase()===l.toLowerCase())r+=2;
   if(!v.localService)r+=navigator.onLine?1:-6; return r};
-const voicesFor=l=>voices.filter(v=>v.lang.replace('_','-').toLowerCase().startsWith(l.slice(0,2).toLowerCase())).sort((a,b)=>rank(b,l)-rank(a,l));
+const voicesFor=l=>voices.filter(v=>!NOVELTY.test(v.name)).filter(v=>v.lang.replace('_','-').toLowerCase().startsWith(l.slice(0,2).toLowerCase())).sort((a,b)=>rank(b,l)-rank(a,l));
 function voiceFor(l){const list=voicesFor(l);return list.length?list[(+vi[l]||0)%list.length]:null}
 function syncUI(){
   $('lang').textContent=LANGS[li].c; $('speed').textContent=SPEEDS[si][0];
   const list=voicesFor(LANGS[li].v); $('voice').textContent=list.length?'Voice '+(((+vi[LANGS[li].v]||0)%list.length)+1):'Voice –';
 }
 syncUI();
+if('speechSynthesis' in window){loadV();speechSynthesis.onvoiceschanged=loadV}
 
 // ---------- speech ----------
 function chunk(t,max=170){
-  const parts=t.split(/(?<=[.!?؟۔])\s+|\n+/).map(s=>s.trim()).filter(Boolean), out=[];let cur='';
+  const parts=t.replace(/([.!?؟۔])\s+/g,'$1\n').split(/\n+/).map(s=>s.trim()).filter(Boolean), out=[];let cur='';
   for(const p of parts){ if((cur+' '+p).length>max&&cur){out.push(cur);cur=p}else cur=cur?cur+' '+p:p } if(cur)out.push(cur); return out;
 }
 function spoken(t,lang){
