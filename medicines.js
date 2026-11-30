@@ -6,7 +6,7 @@ const MEDS=[
 ["Panadol","paracetamol"],["Calpol","paracetamol"],["Paracetamol","paracetamol"],["Tylenol","paracetamol"],
 ["Disprin","aspirin"],["Aspirin","aspirin"],["Brufen","ibuprofen"],["Nurofen","ibuprofen"],["Ibuprofen","ibuprofen"],
 ["Ponstan","mefenamic acid"],["Mefenamic","mefenamic acid"],["Voltaren","diclofenac"],["Voltral","diclofenac"],["Diclofenac","diclofenac"],
-["Cataflam","diclofenac potassium"],["Naproxen","naproxen"],["Arinac","ibuprofen and pseudoephedrine"],["Tramal","tramadol"],["Tramadol","tramadol"],["Celebrex","celecoxib"],
+["Cataflam","diclofenac potassium"],["Naproxen","naproxen"],["Arinac","ibuprofen and pseudoephedrine"],["Tramal","tramadol"],["Tramadol","tramadol"],["Celebrex","celecoxib"],["Dexibuprofen","dexibuprofen"],["Tercica","dexibuprofen"],["Seractil","dexibuprofen"],["Nimesulide","nimesulide"],["Nise","nimesulide"],["Etoricoxib","etoricoxib"],["Arcoxia","etoricoxib"],
 // allergy, cold, chest
 ["Piriton","chlorphenamine (chlorpheniramine)"],["Chlorphenamine","chlorphenamine"],["Chlorpheniramine","chlorpheniramine"],["Zyrtec","cetirizine"],["Cetirizine","cetirizine"],["Claritin","loratadine"],["Loratadine","loratadine"],
 ["Telfast","fexofenadine"],["Fexofenadine","fexofenadine"],["Benadryl","diphenhydramine"],["Avil","pheniramine"],["Actifed","triprolidine and pseudoephedrine"],

@@ -215,6 +215,7 @@ async function recognize(src,code){
     const r=await w.recognize(prep(src,bin),{},{text:true,blocks:true}), d=r.data;
     if((d.text||'').trim().length>=5&&(!best||d.confidence>best.confidence))best=d;
     if(best&&best.confidence>=75)break;
+    if(best&&findMed(best.text)&&/\d\s?(mg|mq|m9|rng|mcg|ml|g)\b/i.test(best.text))break;
   }
   return best||{text:'',confidence:0};
 }
@@ -259,6 +260,14 @@ function findMed(text){
     }}
   return best?{brand:best.m.b,generic:best.m.g,exact:best.d===0&&!best.amb}:null;
 }
+const STOP=/^(each|film|coated|sugar|oral|soluble|chewable|dispersible|effervescent|enteric|extended|release|these|take|every|other|one|per|two|the|and|with|only|food|dose|daily|your|this|that|from|used|use|keep|store|uncoated|orally)$/i;
+const titleCase=w=>w?w[0].toUpperCase()+w.slice(1).toLowerCase():'';
+function guess(raw){
+  let name='';
+  for(const x of raw.matchAll(/([A-Za-z][A-Za-z-]{3,})\s+(?:tablets?|capsules?|syrup|suspension|cream|ointment|injection|drops|gel|sachets?)\b/gi)){if(!STOP.test(x[1])){name=x[1];break}}
+  const p=/\(\s*([A-Za-z][A-Za-z -]{4,30}?)\s*\)/.exec(raw);
+  return{name:titleCase(name),generic:p?p[1].trim().toLowerCase():''};
+}
 function analyze(d){
   const text=clean((d.text||'').trim()), med=findMed(d.text||'');
   const cream=/cream|ointment|gel|lotion|drops|syrup|suspension/i.test(text);
@@ -266,7 +275,8 @@ function analyze(d){
   const unitFix=u=>/^(mq|m9|rng)$/i.test(u)?'mg':u.toLowerCase();
   const found=[...text.matchAll(/(?:^|[^0-9.,])(\d{1,4}(?:[.,]\d+)?)\s?(mg|mq|m9|rng|mcg|µg|g|ml|iu|%)(?![\p{L}])/giu)];
   const doses=[...new Set(found.map(m=>[m[1],unitFix(m[2])]).filter(([n,u])=>ok(parseFloat(n.replace(',','.')),u)).map(([n,u])=>u==='%'?n+'%':n+' '+u))].slice(0,2);
-  return{text,med,name:med?med.brand:'Not recognised',generic:med?med.generic:'',dose:doses.length?doses.join(', '):'Not found',exp:expiry(text),low:(d.confidence||0)<50};
+  const g=med?null:guess(d.text||''), unv=!!(g&&(g.name||g.generic));
+  return{text,med,unverified:unv,name:med?med.brand:unv?(g.name||titleCase(g.generic)):'Not recognised',generic:med?med.generic:(unv&&g.name?g.generic:''),dose:doses.length?doses.join(', '):'Not found',exp:expiry(text),low:(d.confidence||0)<50};
 }
 
 // ---------- scan ----------
@@ -278,6 +288,11 @@ async function scan(){
     let src=await getSource(); if(!src)src=await pickFile();
     if(!src){busy=false;$('reticle').classList.remove('scanning');setGo();cap('Point at the label');return}
     last=await readLabel(src);
+    for(let k=1;k<=2&&stream&&!last.med&&!last.unverified;k++){
+      cap('Trying again… hold steady');cue('Trying again.');
+      const s2=await getSource(); if(!s2)break;
+      const r2=await readLabel(s2); if(r2.med||r2.unverified||r2.text.length>last.text.length)last=r2;
+    }
   }catch(err){
     busy=false;$('reticle').classList.remove('scanning');setGo();
     const m=navigator.onLine?'Something went wrong. Try again.':'You are offline. Connect once to download this language.';
@@ -285,15 +300,16 @@ async function scan(){
   }
   busy=false; $('reticle').classList.remove('scanning'); setGo();
   if(!last.text||last.text.length<3){cap('No text found. Add light, hold steady.',true);cue('No text found. Add light, hold the phone steady, about twenty centimeters away, and try again.');return}
-  $('reticle').classList.add('locked'); cap(last.med?'Found: '+last.name:'Not recognised',!last.med); showCard(); say();
+  $('reticle').classList.add('locked'); cap(last.med?'Found: '+last.name:last.unverified?'Not in my list':'Not recognised',!last.med); showCard(); say();
 }
 function pickFile(){return new Promise(res=>{const f=$('file');f.onchange=async()=>{const file=f.files[0];f.value='';res(file?await createImageBitmap(file):null)};f.click()})}
 function showCard(){
   const m=last.med, e=last.exp, wn=$('warn');
   $('name').textContent=last.name; $('dose').textContent=last.dose==='Not found'?'Not found. Check the box.':last.dose; $('full').textContent=last.text;
-  $('glbl').hidden=$('gen').hidden=!(m&&m.generic); $('gen').textContent=m?m.generic:'';
+  $('glbl').hidden=$('gen').hidden=!last.generic; $('gen').textContent=last.generic;
   wn.hidden=false;
   if(e&&e.expired){wn.style.background='var(--r)';wn.textContent=`Warning: this looks expired (${String(e.mo).padStart(2,'0')}/${e.yr}). Ask a pharmacist.`}
+  else if(!m&&last.unverified){wn.style.background='var(--r)';wn.textContent='Not in my list, so check the box or ask a pharmacist.'}
   else if(!m){wn.style.background='var(--r)';wn.textContent='Medicine not recognised. Scan again with more light, or ask a pharmacist.'}
   else if(!m.exact){wn.style.background='var(--r)';wn.textContent='Not an exact match. Check the box or ask a pharmacist.'}
   else if(e){wn.style.background='var(--g)';wn.textContent=`Expires ${String(e.mo).padStart(2,'0')}/${e.yr}`}
@@ -306,11 +322,13 @@ function say(){
   if(!last)return; const r=SPEEDS[si][1], m=last.med, e=last.exp; let a='';
   if(e&&e.expired)a+='Warning. This looks expired. ';
   if(m){a+=(m.exact?'':'Looks like ')+m.brand+'. ';if(m.generic&&norm(m.generic)!==norm(m.brand))a+='Active ingredient: '+m.generic+'. '}
+  else if(last.unverified)a+='This medicine is not in my list. It may be '+last.name+(last.generic?', '+last.generic:'')+'. ';
   else a+="I don't recognise this medicine. Scan again with more light, or ask a pharmacist. ";
   if(last.dose!=='Not found')a+='Dosage on the box: '+last.dose+'. ';
   else if(m)a+="I couldn't read the dosage. Please check the box. ";
   if(e&&!e.expired)a+='Expires '+MN[e.mo-1]+' '+e.yr+'. ';
   if(m&&!m.exact)a+='Please check the box. ';
+  if(last.unverified)a+='Please check the box. ';
   speak([{t:a,lang:'en-US',rate:r}]);
 }
 
