@@ -263,7 +263,9 @@ function analyze(d){
   const text=clean((d.text||'').trim()), med=findMed(d.text||'');
   const cream=/cream|ointment|gel|lotion|drops|syrup|suspension/i.test(text);
   const ok=(v,u)=>u==='%'?cream&&v<=100:u==='mg'?v>0&&v<=5000:(u==='mcg'||u==='µg')?v<=2000:u==='g'?v<=10:u==='ml'?v<=1000:v<=100000;
-  const doses=[...new Set([...text.matchAll(/\b(\d+(?:[.,]\d+)?)\s?(mg|mcg|µg|g|ml|iu|%)(?![\p{L}])/giu)].filter(m=>ok(parseFloat(m[1].replace(',','.')),m[2].toLowerCase())).map(m=>m[0].replace(/\s+/g,' ')))].slice(0,2);
+  const unitFix=u=>/^(mq|m9|rng)$/i.test(u)?'mg':u.toLowerCase();
+  const found=[...text.matchAll(/(?:^|[^0-9.,])(\d{1,4}(?:[.,]\d+)?)\s?(mg|mq|m9|rng|mcg|µg|g|ml|iu|%)(?![\p{L}])/giu)];
+  const doses=[...new Set(found.map(m=>[m[1],unitFix(m[2])]).filter(([n,u])=>ok(parseFloat(n.replace(',','.')),u)).map(([n,u])=>u==='%'?n+'%':n+' '+u))].slice(0,2);
   return{text,med,name:med?med.brand:'Not recognised',generic:med?med.generic:'',dose:doses.length?doses.join(', '):'Not found',exp:expiry(text),low:(d.confidence||0)<50};
 }
 
@@ -288,7 +290,7 @@ async function scan(){
 function pickFile(){return new Promise(res=>{const f=$('file');f.onchange=async()=>{const file=f.files[0];f.value='';res(file?await createImageBitmap(file):null)};f.click()})}
 function showCard(){
   const m=last.med, e=last.exp, wn=$('warn');
-  $('name').textContent=last.name; $('dose').textContent=last.dose; $('full').textContent=last.text;
+  $('name').textContent=last.name; $('dose').textContent=last.dose==='Not found'?'Not found. Check the box.':last.dose; $('full').textContent=last.text;
   $('glbl').hidden=$('gen').hidden=!(m&&m.generic); $('gen').textContent=m?m.generic:'';
   wn.hidden=false;
   if(e&&e.expired){wn.style.background='var(--r)';wn.textContent=`Warning: this looks expired (${String(e.mo).padStart(2,'0')}/${e.yr}). Ask a pharmacist.`}
@@ -306,6 +308,7 @@ function say(){
   if(m){a+=(m.exact?'':'Looks like ')+m.brand+'. ';if(m.generic&&norm(m.generic)!==norm(m.brand))a+='Active ingredient: '+m.generic+'. '}
   else a+="I don't recognise this medicine. Scan again with more light, or ask a pharmacist. ";
   if(last.dose!=='Not found')a+='Dosage on the box: '+last.dose+'. ';
+  else if(m)a+="I couldn't read the dosage. Please check the box. ";
   if(e&&!e.expired)a+='Expires '+MN[e.mo-1]+' '+e.yr+'. ';
   if(m&&!m.exact)a+='Please check the box. ';
   speak([{t:a,lang:'en-US',rate:r}]);
