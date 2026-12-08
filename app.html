@@ -18,10 +18,11 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hi
 body{font:700 1.2rem/1.3 "Atkinson Hyperlegible",Inter,Roboto,system-ui,sans-serif}
 button{font:inherit;color:inherit;cursor:pointer}
 :focus-visible{outline:5px solid var(--ink);outline-offset:3px}
-#app{height:100dvh;display:grid;grid-template-rows:14% 56% 30%;padding:env(safe-area-inset-top) 10px env(safe-area-inset-bottom);gap:10px}
-#top{display:flex;gap:8px;align-items:center}
-.pill{flex:1;min-height:56px;height:78%;max-height:76px;border:4px solid var(--ink);border-radius:999px;background:var(--bg);color:var(--ink);font-weight:700;font-size:1rem;padding:0 .2rem}
-#lang{background:var(--g)}
+#app{height:100dvh;display:grid;grid-template-rows:20% 50% 30%;padding:env(safe-area-inset-top) 10px env(safe-area-inset-bottom);gap:10px}
+#top{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;align-content:center}
+.pill{grid-column:span 2;min-height:52px;height:100%;max-height:64px;border:4px solid var(--ink);border-radius:999px;background:var(--bg);color:var(--ink);font-weight:700;font-size:1rem;padding:0 .2rem}
+#voice,#speed{grid-column:span 3}
+#auto[aria-pressed=true]{background:var(--g);color:var(--ink)}
 .pill[aria-pressed=true]{background:var(--ink);color:#fff}
 #stage{position:relative;border-radius:32px;overflow:hidden;background:#111;border:5px solid var(--ink)}
 #video{width:100%;height:100%;object-fit:cover;display:block}
@@ -56,6 +57,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 <div id="app">
   <div id="top">
     <button class="pill" id="light" aria-pressed="false" aria-label="Flashlight">Light off</button>
+    <button class="pill" id="auto" aria-pressed="true" aria-label="Automatic scanning">Auto on</button>
     <button class="pill" id="lang" aria-label="Change language">EN</button>
     <button class="pill" id="voice" aria-label="Change voice">Voice</button>
     <button class="pill" id="speed" aria-label="Change speaking speed">Normal</button>
@@ -81,6 +83,7 @@ button{font:inherit;color:inherit;cursor:pointer}
   <p class="val sm" id="gen" hidden></p>
   <p class="lbl">Dosage</p>
   <p class="val sm" id="dose"></p>
+  <p id="tr" class="lbl" hidden style="color:var(--ink);font-weight:400;font-size:1.3rem"></p>
   <div id="full" hidden></div>
   <div class="btns">
     <button class="main" id="replay">Replay</button>
@@ -103,6 +106,8 @@ const SPEEDS=[['Slow',.75],['Normal',.9],['Fast',1.15]];
 let li=+store.get('li',0)||0, si=+store.get('si',1); if(!LANGS[li])li=0; if(!SPEEDS[si])si=1;
 let vi={};try{vi=JSON.parse(store.get('vi','{}'))||{}}catch(e){}
 let stream,track,torch=false,busy=false,speaking=false,session=0,last=null,voices=[];
+let auto=store.get('auto','1')==='1',locked=false,autoRun=false,cand=null,idleSince=0,autoPaused=false,ready=false,cooldown=0;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 $('wave').innerHTML=Array.from({length:21},(_,i)=>`<i style="--i:${i}"></i>`).join('');
 
@@ -186,8 +191,8 @@ function otsu(c){
   for(let i=0;i<p.length;i+=4){const v=p[i]>th?255:0;p[i]=p[i+1]=p[i+2]=v}
   x.putImageData(d,0,0);return c;
 }
-function prep(src,bin){
-  const w=src.videoWidth||src.width,h=src.videoHeight||src.height,s=Math.max(.5,Math.min(2,2000/Math.max(w,h)));
+function prep(src,bin,size){
+  const w=src.videoWidth||src.width,h=src.videoHeight||src.height,s=Math.max(.3,Math.min(2,(size||1600)/Math.max(w,h)));
   const c=document.createElement('canvas');c.width=Math.round(w*s);c.height=Math.round(h*s);
   const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(src,0,0,c.width,c.height);
   const d=x.getImageData(0,0,c.width,c.height),p=d.data,hist=new Uint32Array(256),n=c.width*c.height;
@@ -200,22 +205,27 @@ function prep(src,bin){
   x.putImageData(d,0,0); return bin?otsu(c):c;
 }
 async function getSource(){
-  if(stream&&track&&window.ImageCapture){try{return await createImageBitmap(await new ImageCapture(track).takePhoto())}catch(e){}}
+  if(stream&&track&&window.ImageCapture){try{const ic=new ImageCapture(track);let blob;try{blob=await ic.takePhoto({imageWidth:1920})}catch(e){blob=await ic.takePhoto()}return await createImageBitmap(blob)}catch(e){}}
   return stream&&$('video').videoWidth?$('video'):null;
 }
 
 // ---------- OCR ----------
 const workers={};
 const ocrCode=l=>l.ocr==='eng'?'eng':l.ocr+'+eng';
-async function worker(code){return workers[code]||(workers[code]=await Tesseract.createWorker(code,1))}
+function worker(code){
+  if(!workers[code])workers[code]=Tesseract.createWorker(code,1,{logger:m=>{if(busy&&m.status==='recognizing text')cap('Reading… '+Math.round(m.progress*100)+'%')}}).catch(e=>{delete workers[code];throw e});
+  return workers[code];
+}
+const DOSE_RX=/\d\s?(mg|mq|m9|rng|mcg|ml|g)\b/i;
+const good=t=>DOSE_RX.test(t)&&(!!findMed(t)||!!guess(t).name);
 async function recognize(src,code){
-  const w=await worker(code); let best=null;
-  for(const [bin,psm] of [[false,'11'],[true,'6']]){
+  const w=await worker(code); let best=null,bs=-1;
+  for(const [bin,psm,size] of [[false,'11',1100],[false,'11',1800],[true,'6',1800]]){
     await w.setParameters({tessedit_pageseg_mode:psm,preserve_interword_spaces:'1'});
-    const r=await w.recognize(prep(src,bin),{},{text:true,blocks:true}), d=r.data;
-    if((d.text||'').trim().length>=5&&(!best||d.confidence>best.confidence))best=d;
-    if(best&&best.confidence>=75)break;
-    if(best&&findMed(best.text)&&/\d\s?(mg|mq|m9|rng|mcg|ml|g)\b/i.test(best.text))break;
+    const r=await w.recognize(prep(src,bin,size),{},{text:true,blocks:true}), d=r.data, t=d.text||'';
+    const sc=(good(t)?1000:0)+d.confidence+(findMed(t)?100:0);
+    if(t.trim().length>=5&&sc>bs){best=d;bs=sc}
+    if(best&&good(best.text))break;
   }
   return best||{text:'',confidence:0};
 }
@@ -235,10 +245,14 @@ function clean(t){
 }
 const MONTHS=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
 function expiry(t){
-  const m=/(?:exp(?:iry|ires?|\.)?|use\s*by|best\s*before)\s*(?:date)?\s*[:.\-]?\s*(?:(\d{1,2})\s*[\/\-. ]\s*(\d{2,4})|([a-z]{3})[a-z]*\.?\s*[\-\/ ]?\s*(\d{2,4}))/i.exec(t);
-  if(!m)return null;
-  let mo=m[1]?+m[1]:MONTHS.indexOf(m[3].toLowerCase())+1, yr=+(m[2]||m[4]); if(yr<100)yr+=2000;
-  if(mo<1||mo>12||yr<2000)return null;
+  const KEY="(?:exp(?:iry|ires?|\\.)?|use\\s*by|best\\s*before)\\s*(?:date)?\\s*[:.\\-]?\\s*";
+  let mo,yr,m;
+  if((m=new RegExp(KEY+"(20\\d{2})\\s*[\\/\\-.]\\s*(\\d{1,2})(?!\\d)","i").exec(t))){yr=+m[1];mo=+m[2]}
+  else if((m=new RegExp(KEY+"(\\d{1,2})\\s*[\\/\\-. ]\\s*(\\d{2,4})","i").exec(t))){mo=+m[1];yr=+m[2]}
+  else if((m=new RegExp(KEY+"([a-z]{3})[a-z]*\\.?\\s*[\\-\\/ ]?\\s*(\\d{2,4})","i").exec(t))){mo=MONTHS.indexOf(m[1].toLowerCase())+1;yr=+m[2]}
+  else return null;
+  if(yr<100)yr+=2000;
+  if(mo<1||mo>12||yr<2000||yr>2100)return null;
   const n=new Date(), expired=yr<n.getFullYear()||(yr===n.getFullYear()&&mo<n.getMonth()+1);
   return{mo,yr,expired};
 }
@@ -261,10 +275,10 @@ function findMed(text){
   return best?{brand:best.m.b,generic:best.m.g,exact:best.d===0&&!best.amb}:null;
 }
 const STOP=/^(each|film|coated|sugar|oral|soluble|chewable|dispersible|effervescent|enteric|extended|release|these|take|every|other|one|per|two|the|and|with|only|food|dose|daily|your|this|that|from|used|use|keep|store|uncoated|orally)$/i;
-const titleCase=w=>w?w[0].toUpperCase()+w.slice(1).toLowerCase():'';
+const titleCase=w=>w?w.split('-').map(p=>p?p[0].toUpperCase()+p.slice(1).toLowerCase():p).join('-'):'';
 function guess(raw){
   let name='';
-  for(const x of raw.matchAll(/([A-Za-z][A-Za-z-]{3,})\s+(?:tablets?|capsules?|syrup|suspension|cream|ointment|injection|drops|gel|sachets?)\b/gi)){if(!STOP.test(x[1])){name=x[1];break}}
+  for(const x of raw.matchAll(/([A-Za-z][A-Za-z-]{3,})\s+(?:tablets?|capsules?|syrup|suspension|cream|ointment|injection|drops|gel|sachets?|powder|lozenges?|solution|spray|lotion|granules|caplets?)\b/gi)){if(!STOP.test(x[1])){name=x[1];break}}
   const p=/\(\s*([A-Za-z][A-Za-z -]{4,30}?)\s*\)/.exec(raw);
   return{name:titleCase(name),generic:p?p[1].trim().toLowerCase():''};
 }
@@ -280,15 +294,17 @@ function analyze(d){
 }
 
 // ---------- scan ----------
-async function scan(){
+async function scan(o={}){
   if(busy)return; busy=true; setGo(); closeCard();
+  while(autoRun)await sleep(80);
   $('reticle').classList.remove('locked'); $('reticle').classList.add('scanning');
-  cap('Reading… hold steady'); cue('Scanning. Hold steady.');
+  if(o.auto){cap('Medicine found. Reading…');cue('Medicine found. Hold steady.')}else{cap('Reading… hold steady');cue('Scanning. Hold steady.')}
   try{
+    await ensureLight();
     let src=await getSource(); if(!src)src=await pickFile();
     if(!src){busy=false;$('reticle').classList.remove('scanning');setGo();cap('Point at the label');return}
     last=await readLabel(src);
-    for(let k=1;k<=2&&stream&&!last.med&&!last.unverified;k++){
+    for(let k=1;k<=1&&stream&&!last.med&&!last.unverified;k++){
       cap('Trying again… hold steady');cue('Trying again.');
       const s2=await getSource(); if(!s2)break;
       const r2=await readLabel(s2); if(r2.med||r2.unverified||r2.text.length>last.text.length)last=r2;
@@ -299,14 +315,16 @@ async function scan(){
     cap(m,true);cue(m);return;
   }
   busy=false; $('reticle').classList.remove('scanning'); setGo();
+  if(o.auto&&!last.med){$('reticle').classList.remove('locked');cooldown=Date.now()+5000;cap('Looking for a medicine…');return}
   if(!last.text||last.text.length<3){cap('No text found. Add light, hold steady.',true);cue('No text found. Add light, hold the phone steady, about twenty centimeters away, and try again.');return}
-  $('reticle').classList.add('locked'); cap(last.med?'Found: '+last.name:last.unverified?'Not in my list':'Not recognised',!last.med); showCard(); say();
+  $('reticle').classList.add('locked'); cap(last.med?'Found: '+last.name:last.unverified?'Not in my list':'Not recognised',!last.med); locked=true; showCard(); say();
 }
 function pickFile(){return new Promise(res=>{const f=$('file');f.onchange=async()=>{const file=f.files[0];f.value='';res(file?await createImageBitmap(file):null)};f.click()})}
 function showCard(){
   const m=last.med, e=last.exp, wn=$('warn');
   $('name').textContent=last.name; $('dose').textContent=last.dose==='Not found'?'Not found. Check the box.':last.dose; $('full').textContent=last.text;
   $('glbl').hidden=$('gen').hidden=!last.generic; $('gen').textContent=last.generic;
+  const Lc=LANGS[li], bl=buildLoc(Lc,1); $('tr').hidden=!bl; if(bl){$('tr').textContent=bl.map(x=>x.t).join(' ');$('tr').lang=Lc.v;$('tr').dir=(Lc.c==='UR'||Lc.c==='AR')?'rtl':'ltr'}
   wn.hidden=false;
   if(e&&e.expired){wn.style.background='var(--r)';wn.textContent=`Warning: this looks expired (${String(e.mo).padStart(2,'0')}/${e.yr}). Ask a pharmacist.`}
   else if(!m&&last.unverified){wn.style.background='var(--r)';wn.textContent='Not in my list, so check the box or ask a pharmacist.'}
@@ -316,10 +334,34 @@ function showCard(){
   else wn.hidden=true;
   $('card').classList.add('open');
 }
-function closeCard(){$('card').classList.remove('open');$('full').hidden=true;$('fulltxt').textContent='Read all text'}
+function closeCard(){locked=false;$('card').classList.remove('open');$('full').hidden=true;$('fulltxt').textContent='Read all text'}
+const P={
+ ur:{med:'دوا کا نام',ing:'فعال جزو',dose:'ڈبے پر لکھی خوراک',exp:'میعاد ختم ہونے کی تاریخ',expired:'خبردار۔ یہ دوا ایکسپائر لگتی ہے۔ فارماسسٹ سے پوچھیں۔',check:'براہ کرم ڈبہ خود دیکھ لیں۔',nodose:'خوراک پڑھی نہیں جا سکی۔ براہ کرم ڈبہ دیکھ لیں۔',unlisted:'یہ دوا میری فہرست میں نہیں ہے۔',maybe:'ممکنہ نام',looks:'شاید یہ ہے',unknown:'دوا پہچانی نہیں گئی۔ دوبارہ اسکین کریں یا فارماسسٹ سے پوچھیں۔',units:{mg:'ملی گرام',mcg:'مائیکرو گرام',µg:'مائیکرو گرام',g:'گرام',ml:'ملی لیٹر',iu:'انٹرنیشنل یونٹ'},months:['جنوری','فروری','مارچ','اپریل','مئی','جون','جولائی','اگست','ستمبر','اکتوبر','نومبر','دسمبر']},
+ hi:{med:'दवा का नाम',ing:'सक्रिय घटक',dose:'डिब्बे पर लिखी खुराक',exp:'समाप्ति तिथि',expired:'चेतावनी। यह दवा एक्सपायर लगती है। फ़ार्मासिस्ट से पूछें।',check:'कृपया डिब्बा खुद देख लें।',nodose:'खुराक पढ़ी नहीं जा सकी। कृपया डिब्बा देखें।',unlisted:'यह दवा मेरी सूची में नहीं है।',maybe:'संभावित नाम',looks:'शायद यह है',unknown:'दवा पहचानी नहीं गई। फिर से स्कैन करें या फ़ार्मासिस्ट से पूछें।',units:{mg:'मिलीग्राम',mcg:'माइक्रोग्राम',µg:'माइक्रोग्राम',g:'ग्राम',ml:'मिलीलीटर',iu:'इंटरनेशनल यूनिट'},months:['जनवरी','फ़रवरी','मार्च','अप्रैल','मई','जून','जुलाई','अगस्त','सितंबर','अक्टूबर','नवंबर','दिसंबर']},
+ pa:{med:'ਦਵਾਈ ਦਾ ਨਾਮ',ing:'ਮੁੱਖ ਤੱਤ',dose:'ਡੱਬੇ ਉੱਤੇ ਲਿਖੀ ਖੁਰਾਕ',exp:'ਮਿਆਦ ਖ਼ਤਮ ਹੋਣ ਦੀ ਤਾਰੀਖ਼',expired:'ਚੇਤਾਵਨੀ। ਇਹ ਦਵਾਈ ਮਿਆਦ ਪੁੱਗੀ ਲੱਗਦੀ ਹੈ। ਫਾਰਮਾਸਿਸਟ ਨੂੰ ਪੁੱਛੋ।',check:'ਕਿਰਪਾ ਕਰਕੇ ਡੱਬਾ ਆਪ ਵੇਖ ਲਵੋ।',nodose:'ਖੁਰਾਕ ਪੜ੍ਹੀ ਨਹੀਂ ਜਾ ਸਕੀ। ਕਿਰਪਾ ਕਰਕੇ ਡੱਬਾ ਵੇਖੋ।',unlisted:'ਇਹ ਦਵਾਈ ਮੇਰੀ ਸੂਚੀ ਵਿੱਚ ਨਹੀਂ ਹੈ।',maybe:'ਸੰਭਾਵੀ ਨਾਮ',looks:'ਸ਼ਾਇਦ ਇਹ ਹੈ',unknown:'ਦਵਾਈ ਪਛਾਣੀ ਨਹੀਂ ਗਈ। ਦੁਬਾਰਾ ਸਕੈਨ ਕਰੋ ਜਾਂ ਫਾਰਮਾਸਿਸਟ ਨੂੰ ਪੁੱਛੋ।',units:{mg:'ਮਿਲੀਗ੍ਰਾਮ',mcg:'ਮਾਈਕ੍ਰੋਗ੍ਰਾਮ',µg:'ਮਾਈਕ੍ਰੋਗ੍ਰਾਮ',g:'ਗ੍ਰਾਮ',ml:'ਮਿਲੀਲੀਟਰ',iu:'ਇੰਟਰਨੈਸ਼ਨਲ ਯੂਨਿਟ'},months:['ਜਨਵਰੀ','ਫ਼ਰਵਰੀ','ਮਾਰਚ','ਅਪ੍ਰੈਲ','ਮਈ','ਜੂਨ','ਜੁਲਾਈ','ਅਗਸਤ','ਸਤੰਬਰ','ਅਕਤੂਬਰ','ਨਵੰਬਰ','ਦਸੰਬਰ']},
+ bn:{med:'ওষুধের নাম',ing:'সক্রিয় উপাদান',dose:'বাক্সে লেখা ডোজ',exp:'মেয়াদ শেষের তারিখ',expired:'সতর্কতা। এই ওষুধের মেয়াদ শেষ মনে হচ্ছে। ফার্মাসিস্টকে জিজ্ঞাসা করুন।',check:'দয়া করে বাক্সটি নিজে দেখে নিন।',nodose:'ডোজ পড়া যায়নি। দয়া করে বাক্সটি দেখুন।',unlisted:'এই ওষুধ আমার তালিকায় নেই।',maybe:'সম্ভাব্য নাম',looks:'সম্ভবত এটি',unknown:'ওষুধ চেনা যায়নি। আবার স্ক্যান করুন বা ফার্মাসিস্টকে জিজ্ঞাসা করুন।',units:{mg:'মিলিগ্রাম',mcg:'মাইক্রোগ্রাম',µg:'মাইক্রোগ্রাম',g:'গ্রাম',ml:'মিলিলিটার',iu:'আন্তর্জাতিক একক'},months:['জানুয়ারি','ফেব্রুয়ারি','মার্চ','এপ্রিল','মে','জুন','জুলাই','আগস্ট','সেপ্টেম্বর','অক্টোবর','নভেম্বর','ডিসেম্বর']},
+ ar:{med:'اسم الدواء',ing:'المادة الفعالة',dose:'الجرعة المكتوبة على العلبة',exp:'تاريخ انتهاء الصلاحية',expired:'تحذير. يبدو أن هذا الدواء منتهي الصلاحية. اسأل الصيدلي.',check:'يرجى التحقق من العلبة.',nodose:'لم أتمكن من قراءة الجرعة. يرجى التحقق من العلبة.',unlisted:'هذا الدواء ليس في قائمتي.',maybe:'الاسم المحتمل',looks:'ربما يكون',unknown:'لم يتم التعرف على الدواء. أعد المسح أو اسأل الصيدلي.',units:{mg:'ملّيغرام',mcg:'ميكروغرام',µg:'ميكروغرام',g:'غرام',ml:'مليلتر',iu:'وحدة دولية'},months:['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر']}
+};
+// Builds the summary as a list of pieces. Names stay English (as printed); the sentences around them are in the chosen language.
+function buildLoc(L,r){
+  const p=P[L.v.slice(0,2)]; if(!p||!last)return null;
+  const m=last.med,e=last.exp,out=[],add=(t,l)=>out.push({t,lang:l,rate:r});
+  if(e&&e.expired)add(p.expired,L.v);
+  if(m){ if(!m.exact)add(p.looks,L.v); add(p.med,L.v); add(m.brand,'en-US');
+    if(m.generic&&norm(m.generic)!==norm(m.brand)){add(p.ing,L.v);add(m.generic,'en-US')} }
+  else if(last.unverified){add(p.unlisted,L.v);add(p.maybe,L.v);add(last.name+(last.generic?', '+last.generic:''),'en-US')}
+  else add(p.unknown,L.v);
+  if(last.dose!=='Not found')add(p.dose+'. '+last.dose.replace(/(\d)\s?(mg|mcg|µg|g|ml|iu)\b/gi,(x,n,u)=>n+' '+p.units[u.toLowerCase()]),L.v);
+  else if(m)add(p.nodose,L.v);
+  if(e&&!e.expired)add(p.exp+': '+p.months[e.mo-1]+' '+e.yr,L.v);
+  if((m&&!m.exact)||last.unverified)add(p.check,L.v);
+  return out;
+}
 const MN=['January','February','March','April','May','June','July','August','September','October','November','December'];
 function say(){
   if(!last)return; const r=SPEEDS[si][1], m=last.med, e=last.exp; let a='';
+  const L0=LANGS[li], loc=voiceFor(L0.v)&&buildLoc(L0,r); if(loc){speak(loc);return}
+  if(!L0.v.startsWith('en')&&!voiceFor(L0.v))cap('No '+L0.n+' voice on this phone. Speaking English.',true);
   if(e&&e.expired)a+='Warning. This looks expired. ';
   if(m){a+=(m.exact?'':'Looks like ')+m.brand+'. ';if(m.generic&&norm(m.generic)!==norm(m.brand))a+='Active ingredient: '+m.generic+'. '}
   else if(last.unverified)a+='This medicine is not in my list. It may be '+last.name+(last.generic?', '+last.generic:'')+'. ';
@@ -333,11 +375,51 @@ function say(){
 }
 
 // ---------- interactions ----------
-function tap(){ if(speaking){stopSpeech();cap('Paused');return} scan() }
+function tap(){ autoPaused=false;idleSince=0; if(speaking){stopSpeech();cap('Paused');return} scan() }
 $('stage').onclick=tap; $('go').onclick=tap;
-$('replay').onclick=say; $('again').onclick=()=>{stopSpeech();scan()};
+$('replay').onclick=say; $('again').onclick=()=>{stopSpeech();closeCard();autoPaused=false;idleSince=0;cand=null;$('reticle').classList.remove('locked');if(auto)cap('Looking for a medicine…');else scan()};
 $('fulltxt').onclick=()=>{const h=$('full').hidden;if(h){$('full').hidden=false;$('fulltxt').textContent='Hide all text';speak([{t:last.text,lang:last.local?LANGS[li].v:'en-US',rate:SPEEDS[si][1]}])}else{$('full').hidden=true;$('fulltxt').textContent='Read all text';stopSpeech()}};
 
+let lastDark=0;
+function luma(v){try{const c=document.createElement('canvas');c.width=64;c.height=48;const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(v,0,0,64,48);const p=x.getImageData(0,0,64,48).data;let t=0;for(let i=0;i<p.length;i+=4)t+=p[i]*.299+p[i+1]*.587+p[i+2]*.114;return t/(p.length/4)}catch(e){return 255}}
+async function ensureLight(){
+  const v=$('video'); if(!stream||!v.videoWidth||torch||!(luma(v)<50))return;
+  const can=track&&track.getCapabilities&&track.getCapabilities().torch, quiet=Date.now()-lastDark<15000; lastDark=Date.now();
+  if(can){try{torch=true;await track.applyConstraints({advanced:[{torch:true}]});$('light').setAttribute('aria-pressed',true);$('light').textContent='Light on';if(!quiet)cue('Too dark. Turning on the light.');await sleep(700)}catch(e){torch=false}}
+  else if(!quiet){cap('Too dark. Add more light.',true);cue('Too dark. Add more light.')}
+}
+function syncAuto(){const b=$('auto');b.setAttribute('aria-pressed',auto);b.textContent=auto?'Auto on':'Auto off'}
+$('auto').onclick=e=>{
+  e.stopPropagation();auto=!auto;store.set('auto',auto?'1':'0');syncAuto();idleSince=0;autoPaused=false;cand=null;
+  cap(auto?'Looking for a medicine…':'Point at the label');cue(auto?'Auto scan on. Hold a medicine box in front of the camera.':'Auto scan off. Tap to scan.');
+};
+// Hands-free: quickly read the live picture every second or so. Speak only when a real, listed medicine is seen.
+async function autoTick(){
+  try{
+    const v=$('video');
+    if(auto&&ready&&!autoPaused&&!busy&&!speaking&&!locked&&!document.hidden&&stream&&v.videoWidth&&Date.now()>cooldown){
+      if(!idleSince)idleSince=Date.now();
+      if(Date.now()-idleSince>90000){autoPaused=true;cap('Auto paused. Tap to scan.');cue('Auto scan paused. Tap to scan.')}
+      else{
+        await ensureLight();
+        autoRun=true;
+        const w=await worker('eng');
+        await w.setParameters({tessedit_pageseg_mode:'11',preserve_interword_spaces:'1'});
+        const r=await w.recognize(prep(v,false,1000),{},{text:true});
+        autoRun=false;
+        const med=findMed(r.data.text||'');
+        if(med&&med.exact&&!busy&&!locked){
+          if(norm(med.brand).length>=6||cand===med.brand){cand=null;await scan({auto:true})}
+          else cand=med.brand;
+        }else cand=null;
+      }
+    }
+  }catch(e){autoRun=false}
+  setTimeout(autoTick,1200);
+}
+cap('Getting ready…'); syncAuto();
+try{worker('eng').then(()=>{ready=true;if(!busy&&!locked)cap(auto?'Looking for a medicine…':'Point at the label')}).catch(()=>{if(!busy&&!locked)cap('Point at the label')})}catch(e){}
+setTimeout(autoTick,1500);
 startCam();
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 </script>
